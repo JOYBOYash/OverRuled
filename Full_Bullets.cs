@@ -6,19 +6,16 @@ public class BulletProjectile : MonoBehaviour
     public float speed = 80f;
     public float lifeTime = 5f;
 
-    [Header("Impact VFX")]
-    public GameObject groundImpactVFX;
-    public float vfxLifeTime = 2f;
+    [Header("Impact Effects (Layer Based)")]
+    public ImpactEffect[] impactEffects;
 
     [Header("Raycast Settings")]
-    public LayerMask groundLayer;
+    public LayerMask hitMask; // union of all hittable layers
 
     private Vector3 direction;
     private Vector3 previousPosition;
     private float timer;
     private bool initialized = false;
-
-    public AudioSource impactAudio;
 
     // 🔹 CALLED BY SHOOTER
     public void Init(Vector3 shootDirection)
@@ -35,16 +32,17 @@ public class BulletProjectile : MonoBehaviour
         Vector3 currentPosition = transform.position;
         Vector3 nextPosition = currentPosition + direction * speed * Time.deltaTime;
 
-        Vector3 rayDirection = nextPosition - previousPosition;
-        float rayDistance = rayDirection.magnitude;
+        Vector3 rayDir = nextPosition - previousPosition;
+        float rayDistance = rayDir.magnitude;
 
-        if (Physics.Raycast(
-            previousPosition,
-            rayDirection.normalized,
-            out RaycastHit hit,
-            rayDistance,
-            groundLayer
-        ))
+        if (rayDistance > 0f &&
+            Physics.Raycast(
+                previousPosition,
+                rayDir.normalized,
+                out RaycastHit hit,
+                rayDistance,
+                hitMask
+            ))
         {
             HandleImpact(hit);
             return;
@@ -55,28 +53,54 @@ public class BulletProjectile : MonoBehaviour
 
         timer += Time.deltaTime;
         if (timer >= lifeTime)
-        {
             Destroy(gameObject);
-        }
     }
 
+    // ----------------------------------------------------
+    // IMPACT HANDLING (LAYER-DRIVEN)
+    // ----------------------------------------------------
     void HandleImpact(RaycastHit hit)
     {
-        if (groundImpactVFX != null)
+        int hitLayer = hit.collider.gameObject.layer;
+
+        foreach (var effect in impactEffects)
+        {
+            if ((effect.layers.value & (1 << hitLayer)) != 0)
+            {
+                PlayImpactEffect(effect, hit);
+                break; // only one effect per hit
+            }
+        }
+
+        Destroy(gameObject);
+    }
+
+    // ----------------------------------------------------
+    // VFX + AUDIO
+    // ----------------------------------------------------
+    void PlayImpactEffect(ImpactEffect effect, RaycastHit hit)
+    {
+        // VFX
+        if (effect.impactVFX != null)
         {
             Quaternion rotation = Quaternion.LookRotation(hit.normal);
             GameObject vfx = Instantiate(
-                groundImpactVFX,
+                effect.impactVFX,
                 hit.point,
                 rotation
             );
 
-            Destroy(vfx, vfxLifeTime);
+            Destroy(vfx, effect.vfxLifeTime);
         }
 
-           if (impactAudio != null)
-            impactAudio.Play();
-
-        Destroy(gameObject);
+        // Audio
+        if (effect.impactAudio != null)
+        {
+            AudioSource.PlayClipAtPoint(
+                effect.impactAudio,
+                hit.point,
+                effect.audioVolume
+            );
+        }
     }
 }
