@@ -10,12 +10,39 @@ public class BulletProjectile : MonoBehaviour
     public ImpactEffect[] impactEffects;
 
     [Header("Raycast Settings")]
-    public LayerMask hitMask; // union of all hittable layers
+    public LayerMask hitMask;
+
+    [Header("Damage Settings")]
+    public DamageByTag[] damageByTags;
 
     private Vector3 direction;
     private Vector3 previousPosition;
     private float timer;
     private bool initialized = false;
+
+    // -----------------------------
+    // Damage data
+    // -----------------------------
+    [System.Serializable]
+    public class DamageByTag
+    {
+        public string tag;
+        public float damage;
+    }
+
+    // -----------------------------
+    // Get damage based on hit object
+    // -----------------------------
+    public float GetDamageFor(GameObject hitObject)
+    {
+        foreach (var entry in damageByTags)
+        {
+            if (hitObject.CompareTag(entry.tag))
+                return entry.damage;
+        }
+
+        return 0f;
+    }
 
     // 🔹 CALLED BY SHOOTER
     public void Init(Vector3 shootDirection)
@@ -29,9 +56,7 @@ public class BulletProjectile : MonoBehaviour
     {
         if (!initialized) return;
 
-        Vector3 currentPosition = transform.position;
-        Vector3 nextPosition = currentPosition + direction * speed * Time.deltaTime;
-
+        Vector3 nextPosition = transform.position + direction * speed * Time.deltaTime;
         Vector3 rayDir = nextPosition - previousPosition;
         float rayDistance = rayDir.magnitude;
 
@@ -49,7 +74,7 @@ public class BulletProjectile : MonoBehaviour
         }
 
         transform.position = nextPosition;
-        previousPosition = currentPosition;
+        previousPosition = transform.position;
 
         timer += Time.deltaTime;
         if (timer >= lifeTime)
@@ -57,19 +82,32 @@ public class BulletProjectile : MonoBehaviour
     }
 
     // ----------------------------------------------------
-    // IMPACT HANDLING (LAYER-DRIVEN)
+    // IMPACT HANDLING
     // ----------------------------------------------------
     void HandleImpact(RaycastHit hit)
     {
         int hitLayer = hit.collider.gameObject.layer;
 
+        // 1️⃣ Impact VFX + audio
         foreach (var effect in impactEffects)
         {
             if ((effect.layers.value & (1 << hitLayer)) != 0)
             {
                 PlayImpactEffect(effect, hit);
-                break; // only one effect per hit
+                break;
             }
+        }
+
+        // 2️⃣ Damage
+        Health health = hit.collider.GetComponentInParent<Health>();
+        if (health != null)
+        {
+            float damage = GetDamageFor(hit.collider.gameObject);
+            health.TakeDamage(
+                damage,
+                hit.point,
+                hit.normal
+            );
         }
 
         Destroy(gameObject);
@@ -80,7 +118,6 @@ public class BulletProjectile : MonoBehaviour
     // ----------------------------------------------------
     void PlayImpactEffect(ImpactEffect effect, RaycastHit hit)
     {
-        // VFX
         if (effect.impactVFX != null)
         {
             Quaternion rotation = Quaternion.LookRotation(hit.normal);
@@ -93,7 +130,6 @@ public class BulletProjectile : MonoBehaviour
             Destroy(vfx, effect.vfxLifeTime);
         }
 
-        // Audio
         if (effect.impactAudio != null)
         {
             AudioSource.PlayClipAtPoint(
