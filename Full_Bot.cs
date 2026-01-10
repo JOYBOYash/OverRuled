@@ -11,6 +11,8 @@ public class BotShooterAI : MonoBehaviour
     [Tooltip("Yaw offset in degrees to fix model forward direction")]
     public float facingYawOffset = 0f;
 
+    public Animator animator;
+
     [Header("Shooting Settings")]
     public Transform muzzlePoint;
     public GameObject bulletPrefab;
@@ -43,6 +45,8 @@ public class BotShooterAI : MonoBehaviour
 
     void Start()
     {
+        animator = GetComponent<Animator>();
+
         GameObject playerObj = GameObject.FindGameObjectWithTag(playerTag);
         if (playerObj != null)
             player = playerObj.transform;
@@ -53,22 +57,40 @@ public class BotShooterAI : MonoBehaviour
             muzzleFlashObject.SetActive(false);
     }
 
-    void Update()
+  void Update()
+{
+    if (player == null)
     {
-        if (player == null) return;
-
-        float distance = Vector3.Distance(transform.position, player.position);
-        if (distance > detectionRadius) return;
-
-        RotateTowardsPlayer();
-        HandleRecoilReturn();
-
-        if (HasLineOfSight() && Time.time >= nextFireTime)
-        {
-            Shoot();
-            nextFireTime = Time.time + fireRate;
-        }
+        SetInZone(false);
+        return;
     }
+
+    float distance = Vector3.Distance(transform.position, player.position);
+
+    if (distance > detectionRadius)
+    {
+        SetInZone(false);
+        return;
+    }
+
+    SetInZone(true);
+
+    RotateTowardsPlayer();
+    HandleRecoilReturn();
+
+    if (HasLineOfSight() && Time.time >= nextFireTime)
+    {
+        Shoot();
+        nextFireTime = Time.time + fireRate;
+    }
+}
+
+
+void SetInZone(bool value)
+{
+    if (animator != null)
+        animator.SetBool("InZone", value);
+}
 
     // --------------------------------------------------
     // ROTATION WITH FIXED FACING OFFSET

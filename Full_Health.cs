@@ -14,19 +14,14 @@ public class Health : MonoBehaviour
     public AudioClip deathSound;
     public float deathVolume = 1f;
 
-    [Header("Broken State")]
-    public GameObject brokenVFX;
-
-    [Header("Script Disable Control")]
-    [Tooltip("Scripts that should NOT be disabled on death")]
-    public MonoBehaviour[] scriptsToKeepEnabled;
-
     [Header("Camera Shake")]
     public bool shakeOnDamage = false;
     public bool shakeOnDeath = false;
     public CameraShake cameraShake;
     public float shakeIntensity = 0.15f;
     public float shakeDuration = 0.2f;
+
+    public Animator animator;
 
     private float currentHealth;
     private bool isDead = false;
@@ -35,13 +30,10 @@ public class Health : MonoBehaviour
     {
         currentHealth = maxHealth;
 
-        if (brokenVFX != null)
-            brokenVFX.SetActive(false);
+        if (animator == null)
+            animator = GetComponent<Animator>();
     }
 
-    // --------------------------------------------------
-    // DAMAGE ENTRY POINT
-    // --------------------------------------------------
     public void TakeDamage(float amount, Vector3 hitPoint, Vector3 hitNormal)
     {
         if (isDead || amount <= 0f) return;
@@ -54,23 +46,23 @@ public class Health : MonoBehaviour
         if (currentHealth <= 0f)
         {
             currentHealth = 0f;
-            Die(hitPoint, hitNormal);
+            StartCoroutine(DieRoutine(hitPoint, hitNormal));
         }
     }
 
     // --------------------------------------------------
-    // DEATH HANDLING
+    // DEATH SEQUENCE (ORDERED & SAFE)
     // --------------------------------------------------
-    void Die(Vector3 hitPoint, Vector3 hitNormal)
+    IEnumerator DieRoutine(Vector3 hitPoint, Vector3 hitNormal)
     {
-        if (isDead) return;
+        if (isDead) yield break;
         isDead = true;
 
-        DisableAllBehaviourScripts();
+        // 1️⃣ Trigger death animation FIRST
+        if (animator != null)
+            animator.SetTrigger("Dead");
 
-        if (brokenVFX != null)
-            brokenVFX.SetActive(true);
-
+        // 2️⃣ Death VFX
         if (deathVFX != null)
         {
             Quaternion rot = Quaternion.LookRotation(hitNormal);
@@ -78,58 +70,36 @@ public class Health : MonoBehaviour
             Destroy(vfx, deathVfxLifeTime);
         }
 
+        // 3️⃣ Death SFX
         if (deathSound != null)
-        {
-            AudioSource.PlayClipAtPoint(
-                deathSound,
-                hitPoint,
-                deathVolume
-            );
-        }
+            AudioSource.PlayClipAtPoint(deathSound, hitPoint, deathVolume);
 
+        // 4️⃣ Camera shake
         if (shakeOnDeath && cameraShake != null)
             cameraShake.Shake(shakeIntensity, shakeDuration);
 
+        // 🔥 Wait ONE frame so Animator processes trigger
+        yield return null;
+
+        // 5️⃣ Disable other scripts (Animator stays alive)
+        DisableAllOtherScripts();
+
+        // 6️⃣ Destroy after delay
         if (destroyOnDeath)
-            StartCoroutine(DestroyAfterDelay());
+            yield return new WaitForSeconds(destroyDelay);
+
+        Destroy(gameObject);
     }
 
-    // --------------------------------------------------
-    // AUTO SCRIPT DISABLING (THE MAGIC)
-    // --------------------------------------------------
-    void DisableAllBehaviourScripts()
+    void DisableAllOtherScripts()
     {
-        MonoBehaviour[] allScripts = GetComponents<MonoBehaviour>();
+        MonoBehaviour[] scripts = GetComponents<MonoBehaviour>();
 
-        foreach (var script in allScripts)
+        foreach (var script in scripts)
         {
-            if (script == this) continue; // keep Health alive
-
-            if (IsScriptWhitelisted(script)) continue;
-
+            if (script == this) continue;
+            if (script == animator) continue; // 🔥 keep animator alive
             script.enabled = false;
         }
-    }
-
-    bool IsScriptWhitelisted(MonoBehaviour script)
-    {
-        if (scriptsToKeepEnabled == null) return false;
-
-        foreach (var keep in scriptsToKeepEnabled)
-        {
-            if (script == keep)
-                return true;
-        }
-
-        return false;
-    }
-
-    // --------------------------------------------------
-    // DELAYED DESTROY
-    // --------------------------------------------------
-    IEnumerator DestroyAfterDelay()
-    {
-        yield return new WaitForSeconds(destroyDelay);
-        Destroy(gameObject);
     }
 }
