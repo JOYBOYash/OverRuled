@@ -33,7 +33,7 @@ public class SpaceCraftDirectionalController : MonoBehaviour
     [Tooltip("Extra ray distance used when moving quickly over a sudden drop.")]
     public float forwardGroundLookAhead = 2f;
 
-    [Tooltip("How far ahead of the craft the look-ahead ray is placed.")]
+    [Tooltip("How far ahead of the craft the look-ahead ray searches for lower terrain.")]
     public float lookAheadGroundCheckDistance = 8f;
 
     [Header("Slope Alignment")]
@@ -52,7 +52,7 @@ public class SpaceCraftDirectionalController : MonoBehaviour
 
     private bool hasGround;
     private RaycastHit groundHit;
-    private float currentGroundDistance;
+    private float targetHoverWorldY;
 
     void Start()
     {
@@ -85,8 +85,9 @@ public class SpaceCraftDirectionalController : MonoBehaviour
             QueryTriggerInteraction.Ignore
         );
 
-        // A second probe ahead of the craft prevents the controller from
-        // momentarily losing the new ground when crossing a steep drop.
+        // If the craft is approaching a sharp drop, look ahead for the lower
+        // surface so the hover controller starts descending before it reaches
+        // the edge instead of becoming airborne.
         if (!hasGround && forwardGroundLookAhead > 0f)
         {
             Vector3 flatForward = transform.forward;
@@ -110,7 +111,15 @@ public class SpaceCraftDirectionalController : MonoBehaviour
 
         if (hasGround)
         {
-            currentGroundDistance = groundHit.distance;
+            float controllerBottomOffset = controller.height * 0.5f - controller.radius;
+
+            // The primary ray is 0.25 units above the CharacterController
+            // center, so convert the hit point into the desired controller
+            // center height rather than using the ray distance directly.
+            targetHoverWorldY =
+                groundHit.point.y +
+                controllerBottomOffset +
+                hoverHeight;
 
             groundNormal = Vector3.Slerp(
                 groundNormal,
@@ -120,7 +129,7 @@ public class SpaceCraftDirectionalController : MonoBehaviour
         }
         else
         {
-            currentGroundDistance = float.PositiveInfinity;
+            targetHoverWorldY = float.NaN;
 
             groundNormal = Vector3.Slerp(
                 groundNormal,
@@ -236,19 +245,21 @@ public class SpaceCraftDirectionalController : MonoBehaviour
 
     float GetHoverVerticalVelocity()
     {
-        if (!hasGround)
+        if (!hasGround || float.IsNaN(targetHoverWorldY))
+        {
+            // Only fall when there is genuinely no terrain within the probe
+            // range. This prevents the old fixed -4f velocity from making the
+            // craft constantly lose altitude on normal terrain transitions.
             return Mathf.MoveTowards(
                 currentVelocity.y,
                 -9.81f,
                 20f * Time.deltaTime
             );
+        }
 
-        // CharacterController reports distance from its center to the hit.
-        // Convert that into the distance from the controller's bottom to ground.
-        float controllerBottomOffset = controller.height * 0.5f - controller.radius;
-        float currentHoverError = (currentGroundDistance - controllerBottomOffset) - hoverHeight;
+        float verticalError = targetHoverWorldY - transform.position.y;
+        float targetVerticalVelocity = verticalError * hoverCorrectionSpeed;
 
-        float targetVerticalVelocity = currentHoverError * hoverCorrectionSpeed;
         return Mathf.Clamp(
             targetVerticalVelocity,
             -maxHoverVerticalSpeed,
@@ -258,9 +269,8 @@ public class SpaceCraftDirectionalController : MonoBehaviour
 
     Vector3 GetGroundProbeOrigin()
     {
-        // Probe from slightly above the craft center to reduce misses while
-        // climbing a slope, but keep the distance calculation relative to the
-        // CharacterController center.
+        // Start slightly above the craft center so the probe remains reliable
+        // while cresting slopes or small terrain bumps.
         return transform.position + Vector3.up * 0.25f;
     }
 
