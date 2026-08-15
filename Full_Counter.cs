@@ -8,15 +8,36 @@ public class SpaceCraftDirectionalController : MonoBehaviour
     public float directionSmooth = 8f;
     public float rotationSpeed = 10f;
     public float inputDeadZone = 0.1f;
+    public float deceleration = 5f;
 
     [Header("Mouse Look Settings")]
     public float mouseSensitivity = 3f;
     public float mouseLookDeadZone = 0.01f;
 
+    [Header("Hover Settings")]
+    [Tooltip("Desired distance between the CharacterController bottom and the ground.")]
+    public float hoverHeight = 1.5f;
+
+    [Tooltip("Maximum distance below the craft to search for the ground.")]
+    public float groundCheckDistance = 6f;
+
+    [Tooltip("Layer mask used to identify the ground.")]
+    public LayerMask groundLayer;
+
+    [Tooltip("How quickly the craft corrects its height toward the target hover height.")]
+    public float hoverCorrectionSpeed = 12f;
+
+    [Tooltip("Maximum upward/downward correction speed while maintaining hover height.")]
+    public float maxHoverVerticalSpeed = 25f;
+
+    [Tooltip("Extra ray distance used when moving quickly over a sudden drop.")]
+    public float forwardGroundLookAhead = 2f;
+
+    [Tooltip("How far ahead of the craft the look-ahead ray is placed.")]
+    public float lookAheadGroundCheckDistance = 8f;
+
     [Header("Slope Alignment")]
     public float slopeAlignSpeed = 10f;
-    public float groundCheckDistance = 2f;
-    public LayerMask groundLayer;
 
     [Header("References")]
     public Transform cameraTransform;
@@ -29,7 +50,9 @@ public class SpaceCraftDirectionalController : MonoBehaviour
     private Vector3 groundNormal = Vector3.up;
     private Vector3 currentVelocity = Vector3.zero;
 
-    public float deceleration = 5f;
+    private bool hasGround;
+    private RaycastHit groundHit;
+    private float currentGroundDistance;
 
     void Start()
     {
@@ -49,125 +72,224 @@ public class SpaceCraftDirectionalController : MonoBehaviour
         HandleMovementAndRotation();
     }
 
-    // -------------------------------------------------------------------
-    // 1️⃣ Ground alignment (unchanged)
-    // -------------------------------------------------------------------
     void HandleGroundAlignment()
     {
-        Ray ray = new Ray(transform.position + Vector3.up * 0.5f, Vector3.down);
+        Vector3 rayOrigin = GetGroundProbeOrigin();
 
-        if (Physics.Raycast(ray, out RaycastHit hit, groundCheckDistance, groundLayer))
+        hasGround = Physics.Raycast(
+            rayOrigin,
+            Vector3.down,
+            out groundHit,
+            groundCheckDistance,
+            groundLayer,
+            QueryTriggerInteraction.Ignore
+        );
+
+        // A second probe ahead of the craft prevents the controller from
+        // momentarily losing the new ground when crossing a steep drop.
+        if (!hasGround && forwardGroundLookAhead > 0f)
         {
-            groundNormal = Vector3.Lerp(
+            Vector3 flatForward = transform.forward;
+            flatForward.y = 0f;
+
+            if (flatForward.sqrMagnitude > 0.0001f)
+            {
+                flatForward.Normalize();
+                Vector3 lookAheadOrigin = rayOrigin + flatForward * forwardGroundLookAhead;
+
+                hasGround = Physics.Raycast(
+                    lookAheadOrigin,
+                    Vector3.down,
+                    out groundHit,
+                    lookAheadGroundCheckDistance,
+                    groundLayer,
+                    QueryTriggerInteraction.Ignore
+                );
+            }
+        }
+
+        if (hasGround)
+        {
+            currentGroundDistance = groundHit.distance;
+
+            groundNormal = Vector3.Slerp(
                 groundNormal,
-                hit.normal,
-                Time.deltaTime * slopeAlignSpeed
+                groundHit.normal,
+                1f - Mathf.Exp(-slopeAlignSpeed * Time.deltaTime)
             );
         }
         else
         {
-            groundNormal = Vector3.Lerp(
+            currentGroundDistance = float.PositiveInfinity;
+
+            groundNormal = Vector3.Slerp(
                 groundNormal,
                 Vector3.up,
-                Time.deltaTime * slopeAlignSpeed
+                1f - Mathf.Exp(-slopeAlignSpeed * Time.deltaTime)
             );
         }
     }
 
-    // -------------------------------------------------------------------
-    // 2️⃣ Movement + Rotation (Mouse + WASD)
-    // -------------------------------------------------------------------
     void HandleMovementAndRotation()
     {
-        // -------------------------------
-        // WASD INPUT
-        // -------------------------------
         float h = Input.GetAxisRaw("Horizontal");
         float v = Input.GetAxisRaw("Vertical");
 
         bool hasMovementInput =
             Mathf.Abs(h) > inputDeadZone || Mathf.Abs(v) > inputDeadZone;
 
-        if (fuelSystem.isOutOfFuel)
+        if (fuelSystem != null && fuelSystem.isOutOfFuel)
         {
-            controller.Move(Vector3.down * 4f * Time.deltaTime);
+            currentVelocity.x = 0f;
+            currentVelocity.z = 0f;
+            currentVelocity.y = GetHoverVerticalVelocity();
+            controller.Move(currentVelocity * Time.deltaTime);
             return;
         }
 
-        // -------------------------------
-        // CAMERA-RELATIVE BASIS
-        // -------------------------------
-        Vector3 camForward = cameraTransform.forward;
-        camForward.y = 0;
-        camForward.Normalize();
+        Vector3 camForward = cameraTransform != null ? cameraTransform.forward : transform.forward;
+        camForward.y = 0f;
+        camForward = camForward.sqrMagnitude > 0.0001f ? camForward.normalized : transform.forward;
 
-        Vector3 camRight = cameraTransform.right;
-        camRight.y = 0;
-        camRight.Normalize();
+        Vector3 camRight = cameraTransform != null ? cameraTransform.right : transform.right;
+        camRight.y = 0f;
+        camRight = camRight.sqrMagnitude > 0.0001f ? camRight.normalized : transform.right;
 
-        Vector3 movementDirection =
-            (camForward * v + camRight * h).normalized;
+        Vector3 movementDirection = (camForward * v + camRight * h);
+        if (movementDirection.sqrMagnitude > 1f)
+            movementDirection.Normalize();
 
-        // -------------------------------
-        // MOUSE LOOK (RAW DELTA)
-        // -------------------------------
         float mouseX = Input.GetAxis("Mouse X");
-
         bool mouseActive = Mathf.Abs(mouseX) > mouseLookDeadZone;
 
         if (mouseActive)
         {
-            // Rotate direction using mouse delta
             Quaternion mouseRotation =
                 Quaternion.AngleAxis(mouseX * mouseSensitivity, groundNormal);
 
             smoothLookDirection = mouseRotation * smoothLookDirection;
         }
-        else if (hasMovementInput)
+        else if (hasMovementInput && movementDirection.sqrMagnitude > 0.0001f)
         {
-            // No mouse → WASD controls facing direction
-            smoothLookDirection = Vector3.Lerp(
+            Vector3 desiredLookDirection = Vector3.ProjectOnPlane(movementDirection, groundNormal).normalized;
+
+            smoothLookDirection = Vector3.Slerp(
                 smoothLookDirection,
-                movementDirection,
-                Time.deltaTime * directionSmooth
+                desiredLookDirection,
+                1f - Mathf.Exp(-directionSmooth * Time.deltaTime)
             );
         }
 
-        // -------------------------------
-        // ROTATION (SLOPE ALIGNED)
-        // -------------------------------
         if (smoothLookDirection.sqrMagnitude > 0.0001f)
         {
-            Quaternion targetRotation =
-                Quaternion.LookRotation(smoothLookDirection, groundNormal);
+            Vector3 alignedLookDirection = Vector3.ProjectOnPlane(smoothLookDirection, groundNormal);
 
-            transform.rotation = Quaternion.Slerp(
-                transform.rotation,
-                targetRotation,
-                rotationSpeed * Time.deltaTime
-            );
+            if (alignedLookDirection.sqrMagnitude > 0.0001f)
+            {
+                Quaternion targetRotation = Quaternion.LookRotation(
+                    alignedLookDirection.normalized,
+                    groundNormal
+                );
+
+                transform.rotation = Quaternion.Slerp(
+                    transform.rotation,
+                    targetRotation,
+                    1f - Mathf.Exp(-rotationSpeed * Time.deltaTime)
+                );
+            }
         }
 
-        // -------------------------------
-        // MOVEMENT WITH INERTIA
-        // -------------------------------
-        float gearSpeed = gearSystem.GetSpeedForGear();
+        float gearSpeed = gearSystem != null ? gearSystem.GetSpeedForGear() : moveSpeed;
 
-        Vector3 targetVelocity = hasMovementInput
+        Vector3 desiredHorizontalVelocity = hasMovementInput
             ? movementDirection * gearSpeed
             : Vector3.zero;
 
-        targetVelocity.y = -4f;
-
-        currentVelocity = Vector3.Lerp(
-            currentVelocity,
-            targetVelocity,
-            Time.deltaTime * (hasMovementInput ? directionSmooth : deceleration)
+        Vector3 currentHorizontalVelocity = new Vector3(
+            currentVelocity.x,
+            0f,
+            currentVelocity.z
         );
 
-        float fuelMultiplier = gearSystem.GetFuelMultiplierForGear();
-        fuelSystem.DrainFuel(hasMovementInput, fuelMultiplier);
+        float horizontalSmooth = hasMovementInput ? directionSmooth : deceleration;
+
+        currentHorizontalVelocity = Vector3.Lerp(
+            currentHorizontalVelocity,
+            desiredHorizontalVelocity,
+            1f - Mathf.Exp(-horizontalSmooth * Time.deltaTime)
+        );
+
+        currentVelocity.x = currentHorizontalVelocity.x;
+        currentVelocity.z = currentHorizontalVelocity.z;
+        currentVelocity.y = GetHoverVerticalVelocity();
+
+        if (fuelSystem != null && gearSystem != null)
+        {
+            fuelSystem.DrainFuel(
+                hasMovementInput,
+                gearSystem.GetFuelMultiplierForGear()
+            );
+        }
 
         controller.Move(currentVelocity * Time.deltaTime);
+    }
+
+    float GetHoverVerticalVelocity()
+    {
+        if (!hasGround)
+            return Mathf.MoveTowards(
+                currentVelocity.y,
+                -9.81f,
+                20f * Time.deltaTime
+            );
+
+        // CharacterController reports distance from its center to the hit.
+        // Convert that into the distance from the controller's bottom to ground.
+        float controllerBottomOffset = controller.height * 0.5f - controller.radius;
+        float currentHoverError = (currentGroundDistance - controllerBottomOffset) - hoverHeight;
+
+        float targetVerticalVelocity = currentHoverError * hoverCorrectionSpeed;
+        return Mathf.Clamp(
+            targetVerticalVelocity,
+            -maxHoverVerticalSpeed,
+            maxHoverVerticalSpeed
+        );
+    }
+
+    Vector3 GetGroundProbeOrigin()
+    {
+        // Probe from slightly above the craft center to reduce misses while
+        // climbing a slope, but keep the distance calculation relative to the
+        // CharacterController center.
+        return transform.position + Vector3.up * 0.25f;
+    }
+
+    void OnDrawGizmosSelected()
+    {
+        if (!Application.isPlaying)
+            return;
+
+        Vector3 origin = GetGroundProbeOrigin();
+
+        Gizmos.color = Color.cyan;
+        Gizmos.DrawLine(origin, origin + Vector3.down * groundCheckDistance);
+
+        if (forwardGroundLookAhead > 0f)
+        {
+            Vector3 flatForward = transform.forward;
+            flatForward.y = 0f;
+
+            if (flatForward.sqrMagnitude > 0.0001f)
+            {
+                flatForward.Normalize();
+                Vector3 ahead = origin + flatForward * forwardGroundLookAhead;
+
+                Gizmos.color = Color.yellow;
+                Gizmos.DrawLine(
+                    ahead,
+                    ahead + Vector3.down * lookAheadGroundCheckDistance
+                );
+            }
+        }
     }
 }
